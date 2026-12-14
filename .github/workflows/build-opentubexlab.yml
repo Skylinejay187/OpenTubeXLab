@@ -1,0 +1,84 @@
+name: Build OpenTubeXLab tvOS IPA
+on:
+  push:
+    branches: [main]
+    paths: ['OpenTubeXLab_build*.zip']
+  workflow_dispatch:
+    inputs:
+      source_zip:
+        description: Optional exact filename, otherwise use highest OpenTubeXLab_buildNNN.zip
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Lab source
+        env:
+          REQUESTED: ${{ inputs.source_zip }}
+        run: |
+          python3 - <<'PY'
+          import os, re, zipfile
+          from pathlib import Path
+          choices = {}
+          for p in Path(".").glob("OpenTubeXLab_build*.zip"):
+              m = re.fullmatch(r"OpenTubeXLab_build([0-9]+)\.zip", p.name)
+              if m and p.is_file() and not p.is_symlink():
+                  choices[p.name] = int(m[1])
+          if not choices:
+              raise SystemExit("Upload OpenTubeXLab_build001.zip to the repository root.")
+          name = os.environ.get("REQUESTED") or max(choices, key=lambda n: (choices[n], n))
+          if name not in choices:
+              raise SystemExit("Unknown Lab archive")
+          print("Selected", name)
+          with zipfile.ZipFile(name) as z:
+              z.extractall("lab-src")
+          specs = list(Path("lab-src").rglob("project.yml"))
+          if len(specs) != 1:
+              raise SystemExit("Expected one XcodeGen project.yml")
+          specs[0].parent.rename("lab-project")
+          PY
+      - name: Generate Lab project
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          cd lab-project
+          xcodegen generate
+          test -d OpenTubeXLab.xcodeproj
+      - name: Build unsigned tvOS release
+        run: |
+          set -eo pipefail
+          xcodebuild -project lab-project/OpenTubeXLab.xcodeproj -scheme OpenTubeXLab \
+            -configuration Release -sdk appletvos -destination 'generic/platform=tvOS' \
+            -derivedDataPath "$RUNNER_TEMP/LabDerived" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee lab-build.log
+      - name: Verify identity and package
+        run: |
+          set -eu
+          app="$RUNNER_TEMP/LabDerived/Build/Products/Release-appletvos/OpenTubeXLab.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "com.skylinejay187.opentubexlab"
+          test -x "$app/OpenTubeXLab"
+          mkdir Payload
+          ditto "$app" Payload/OpenTubeXLab.app
+          zip -qry OpenTubeXLab_unsigned.ipa Payload
+          unzip -tq OpenTubeXLab_unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenTubeXLab-unsigned-${{ github.run_number }}-${{ github.run_attempt }}
+          path: OpenTubeXLab_unsigned.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: OpenTubeXLab-build-log-${{ github.run_number }}-${{ github.run_attempt }}
+          path: lab-build.log
+          if-no-files-found: ignore
+          retention-days: 7
