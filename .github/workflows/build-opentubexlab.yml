@@ -13,7 +13,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
@@ -46,9 +46,17 @@ jobs:
           PY
       - name: Generate Lab project
         run: |
+          selected="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26*.app' | sort -V | tail -n 1)"
+          test -n "$selected"
+          export DEVELOPER_DIR="$selected/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
           command -v xcodegen || brew install xcodegen
           cd lab-project
+          if [ -f prepare-engine.py ]; then
+            git clone --depth 1 --branch 7.44.0 https://github.com/superuser404notfound/AetherEngine.git Vendor/AetherEngine
+            python3 prepare-engine.py
+          fi
           xcodegen generate
           test -d OpenTubeXLab.xcodeproj
       - name: Build unsigned tvOS release
